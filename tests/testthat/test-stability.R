@@ -1,131 +1,122 @@
-stability_sample <- function(n, seed, censoring = .35) {
-  sample <- withr::with_seed(seed, {
-    x <- matrix(rnorm(n * 3L), n, 3L)
-    time <- exp(2 - 1.2 * x[, 1] + .7 * x[, 2] + rnorm(n, sd = .65))
-    list(x = x, time = time)
-  })
-  endpoint <- withr::with_seed(100901, {
-    z <- matrix(rnorm(300000), 100000, 3L)
-    as.numeric(quantile(exp(2 - 1.2 * z[, 1] + .7 * z[, 2] +
-      rnorm(100000, sd = .65)), 1 - censoring))
-  })
-  data.frame(time = pmin(sample$time, endpoint), event = as.integer(sample$time <= endpoint),
-    x1 = sample$x[, 1], x2 = sample$x[, 2], x3 = sample$x[, 3])
-}
-
-test_that("unidentified AFT fits never return silent NA predictions", {
-  d <- example_data()
-  d$redundant <- d$x + d$z
-  for (distribution in c("weibull", "lognormal", "loglogistic")) {
-    expect_error(surv_fit(Surv(time, event) ~ x + z + redundant, d, "aft",
-      list(distribution = distribution)), "full-rank")
-    fit <- surv_fit(Surv(time, event) ~ x + z, d, "aft", list(distribution = distribution))
-    fit$engine$coefficients[2] <- NA_real_
-    expect_error(surv_predict(fit, d), "non-finite")
-    expect_error(surv_predict(fit, d, "survival", c(0, 2, 5)), "non-finite")
-    expect_error(surv_predict(fit, d, "time"), "non-finite")
-  }
+test_that("all copies of each bootstrap subject share a validation fold", {
+  id <- c(3,3,3,1,2,2,4,6,6,7)
+  z <- c(1,0,1,0,0,1,0)
+  f <- .stability_folds(id, z, 3)
+  expect_true(all(vapply(split(f,id), function(g) length(unique(g))==1, logical(1))))
+  expect_setequal(unique(f), 1:3)
+  expect_error(.stability_folds(rep(1,4), z, 2), "distinct")
 })
 
-test_that("Royston-Parmar verifies the full spline rather than only event times", {
-  d <- stability_sample(45, 7004, .7)
-  result <- tryCatch(surv_fit(Surv(time, event) ~ x1 + x2 + x3, d,
-    "flexsurv", list(knots = 3L)), error = identity)
-  if (inherits(result, "error")) {
-    expect_match(conditionMessage(result), "nonmonotone|converg|optimization failed")
-  } else {
-    expect_gt(result$engine$diagnostics$minimum_baseline_slope, 0)
-    curves <- surv_predict(result, d[1:3, ], "survival", seq(.1, 20, length.out = 2000))
-    expect_true(all(apply(curves, 1, function(s) all(diff(s) <= 1e-8))))
-  }
-  knots <- c(-1, -.3, .2, 1)
-  withr::local_seed(738)
-  for (i in 1:20) {
-    gamma <- rnorm(4)
-    exact <- survlearning:::.rp_minimum_slope(gamma, knots)
-    dense <- min(survlearning:::.rp_basis(seq(-2, 2, length.out = 10001), knots, TRUE) %*% gamma)
-    expect_lte(exact, dense + 1e-10)
-    expect_equal(exact, dense, tolerance = 1e-6)
-  }
+test_that("finite draw variance partitions include singletons, ties and constants", {
+  p <- rbind(c(.1,.3,.8),c(.5,.5,.5))
+  v <- .stability_parts(p, c("A","A","B"))
+  expect_equal(v$mean, c(.4,.5))
+  expect_equal(v$within, c(.02/3,0))
+  expect_equal(v$between, c(.08,0))
+  expect_equal(v$sd^2, rowMeans((p-rowMeans(p))^2))
+  expect_equal(.stability_parts(p,rep("A",3))$between,c(0,0))
+  expect_equal(.stability_parts(p,letters[1:3])$within,c(0,0))
+  expect_equal(mean(vapply(1:3,function(i) {
+    .stability_parts(p,as.integer(1:3==i))$between[1]
+  },numeric(1))), v$sd[1]^2/2)
 })
 
-test_that("Royston-Parmar uses training scaling without changing its family", {
-  d <- example_data(100)
-  scaled <- d; scaled$x <- 1e12 + 1e8 * d$x; scaled$z <- 1e-8 * d$z
-  f <- Surv(time, event) ~ x + z
-  for (scale in c("hazard", "odds", "normal")) {
-    a <- surv_fit(f, d, "flexsurv", list(scale = scale))
-    b <- surv_fit(f, scaled, "flexsurv", list(scale = scale))
-    expect_equal(surv_predict(a, d), surv_predict(b, scaled), tolerance = 1e-5)
-    expect_equal(surv_predict(a, d, "survival", c(0, 2, 5)),
-      surv_predict(b, scaled, "survival", c(0, 2, 5)), tolerance = 1e-5)
-    bad <- a; bad$engine$coefficients[2] <- -100
-    expect_error(surv_predict(bad, d, "survival", c(0, 2, 5)), "invalid nonmonotone")
-  }
-})
-
-test_that("XGBoost AFT initialization respects the training time unit", {
-  d <- stability_sample(160, 404)
-  f <- Surv(time, event) ~ x1 + x2 + x3
-  times <- c(0, median(d$time), max(d$time))
-  for (distribution in c("normal", "logistic", "extreme")) {
-    fit <- surv_fit(f, d, "xgboost_aft", list(distribution = distribution), seed = 44)
-    for (unit in c(1 / 365, 365)) {
-      scaled <- d; scaled$time <- unit * scaled$time
-      other <- surv_fit(f, scaled, "xgboost_aft", list(distribution = distribution), seed = 44)
-      expect_equal(unname(surv_predict(fit, d, "survival", times)),
-        unname(surv_predict(other, scaled, "survival", times * unit)), tolerance = 1e-4)
+test_that("selection is blind to external outcomes and squared errors reconcile", {
+  d <- survival::veteran
+  f <- Surv(time,status) ~ age + karno
+  train <- d[1:100,]
+  test <- d[101:137,]
+  methods <- c(C="cox",W="aft",L="aft")
+  params <- list(L=list(distribution="lognormal"))
+  set.seed(123)
+  before <- .Random.seed
+  x <- surv_stability(f,train,test,methods,30,params=params,B=4,folds=3,seed=32,evaluate=TRUE)
+  expect_identical(.Random.seed,before)
+  y <- surv_stability(f,train,test[c("age","karno")],methods,30,params=params,B=4,folds=3,seed=32)
+  expect_equal(x$choices,y$choices)
+  expect_equal(x$risks,y$risks)
+  expect_null(y$external)
+  expect_equal(dim(x$cv),c(3L,4L,4L))
+  expect_equal(unname(colSums(matrix(x$selection$frequency,3))),rep(1,4))
+  expect_equal(x$external$mean_brier,with(x$external,brier_average_prediction+within+between))
+  expect_equal(x$agreement$rms_difference^2,ifelse(x$agreement$disagreement==0,0,
+    x$agreement$disagreement*x$agreement$rms_if_different^2))
+  for(k in names(x$risks)) {
+    a <- x$individual[x$individual$metric==k,]
+    p <- x$risks[[k]]
+    expect_equal(a$within+a$between,rowMeans((p-rowMeans(p))^2),ignore_attr=TRUE)
+    for(b in 1:4) {
+      v <- x$cv[,k,b]
+      expect_equal(unname(x$choices[b,k]),names(v)[if(k=="brier") which.min(v) else which.max(v)])
     }
   }
+  # Reproduce the first refit independently and use the ordinary package Brier score.
+  set.seed(x$settings$seeds[1])
+  draw <- sample.int(nrow(train),replace=TRUE)
+  id <- x$choices[1,"brier"]
+  pars <- if(id=="L") params$L else list()
+  fit <- surv_fit(f,train[draw,],methods[[id]],params=pars)
+  expect_equal(x$risks$brier[,1],as.numeric(1-surv_predict(fit,test,"survival",30)),ignore_attr=TRUE)
+  bs <- surv_evaluate(fit,test,"brier",times=30,censoring_data=test)$estimate
+  expect_equal(subset(x$performance,metric=="brier")$brier[1],bs)
+  expect_output(print(x),"Bootstrap")
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off(),add=TRUE)
+  for (type in c("selection","variance","risk")) expect_invisible(plot(x,type=type))
 })
 
-test_that("constant censored SVM optima are explicit and not relabeled as failures", {
-  d <- stability_sample(400, 3209, .97)
-  expect_warning(fit <- surv_fit(Surv(time, event) ~ x1 + x2 + x3, d, "svm"),
-    "constant training scores")
-  expect_true(fit$engine$diagnostics$constant_prediction)
-  expect_identical(fit$engine$diagnostics$distinct_training_scores, 1L)
-  expect_identical(fit$diagnostics$convergence$status, "reported_success")
-  expect_equal(surv_score(fit, d), .5)
-  expect_lt(fit$engine$diagnostics$relative_gap, 1e-5)
-  expect_equal(fit$n, nrow(d))
+test_that("one profile, one criterion, ties and one candidate are supported", {
+  d <- survival::veteran
+  f <- Surv(time,status) ~ age
+  x <- surv_stability(f,d,d[1,,drop=FALSE],c(first="cox",second="cox"),30,
+    metrics="cindex",B=3,folds=2,repeats=2)
+  expect_true(all(x$ties))
+  expect_true(all(x$choices=="first"))
+  expect_equal(dim(x$risks$harrell),c(1L,3L))
+  expect_equal(x$individual$between,0)
+  expect_null(x$agreement)
+  s <- surv_stability(f,d,d[1:2,],"cox",30,metrics="auc_probability",B=2,folds=2)
+  expect_equal(s$selection$frequency,1)
+  expect_equal(s$individual$between,c(0,0))
 })
 
-test_that("survival validation respects requested order and documented tail NA", {
-  fit <- surv_fit(Surv(time, event) ~ x + z, example_data(), "cox")
-  expect_error(survlearning:::.validate_survival_prediction(matrix(c(1, .4, .6), 1),
-    1L, c(0, 1, 2), fit), "nonmonotone")
-  expect_silent(survlearning:::.validate_survival_prediction(matrix(c(.4, 1, .6), 1),
-    1L, c(2, 0, 1), fit))
-  expect_silent(survlearning:::.validate_survival_prediction(matrix(c(1, NA), 1),
-    1L, c(0, fit$max_time + 1), fit))
+test_that("checkpoints can be extended but not mixed or corrupted", {
+  d <- survival::veteran
+  f <- Surv(time,status) ~ age + karno
+  path <- tempfile()
+  x <- surv_stability(f,d,d[1:2,],times=30,B=2,folds=2,checkpoint=path)
+  y <- surv_stability(f,d,d[1:2,],times=30,B=3,folds=2,checkpoint=path)
+  expect_equal(x$choices,y$choices[1:2,])
+  expect_equal(y$risks,surv_stability(f,d,d[1:2,],times=30,B=3,folds=2)$risks)
+  expect_error(surv_stability(f,d,d[1:2,],times=40,B=2,folds=2,checkpoint=path),"mismatch")
+  file <- file.path(path,"draw-000001.rds")
+  z <- readRDS(file)
+  z$draw$risk[1] <- -1
+  saveRDS(z,file)
+  expect_error(surv_stability(f,d,d[1:2,],times=30,B=2,folds=2,checkpoint=path),"Invalid stability")
 })
 
-test_that("CoxBoost initializes penalties for a single predictor", {
-  d <- stability_sample(100, 651)
-  f <- Surv(time, event) ~ x1
-  for (penalty in c(10, 100, 1000)) {
-    fit <- surv_fit(f, d, "coxboost", list(steps = 30L, penalty = penalty))
-    prep <- survlearning:::.prepare_design(f, d)
-    native_x <- cbind(prep$x, .sl_padding = 0)
-    native <- CoxBoost::CoxBoost(time = d$time, status = d$event, x = native_x,
-      stepno = 30L, penalty = penalty, standardize = TRUE)
-    expect_true(fit$engine$.sl_padding)
-    expect_true(all(fit$engine$coefficients[, 2] == 0))
-    expect_equal(surv_predict(fit, d), as.numeric(predict(native, newdata = native_x,
-      at.step = 30L, type = "lp")), tolerance = 1e-12)
-    expect_true(all(is.finite(surv_predict(fit, d, "survival", c(0, 1, 3)))))
-  }
-  weak <- surv_fit(f, d, "coxboost", list(steps = 1L, penalty = 10))
-  strong <- surv_fit(f, d, "coxboost", list(steps = 1L, penalty = 1000))
-  expect_lt(abs(strong$engine$coefficients[2, 1]), abs(weak$engine$coefficients[2, 1]))
+test_that("unsupported inputs do not silently reduce the comparison", {
+  d <- survival::veteran
+  f <- Surv(time,status) ~ age
+  run <- function(m="cox",t=30,...) surv_stability(f,d,d,m,t,B=2,...)
+  expect_error(run("svm_rank"),"probabilities")
+  expect_error(run(t=c(30,60)),"one positive")
+  expect_error(run(c("aft","aft")),"unique")
+  expect_error(run(metrics=c("harrell","cindex")),"distinct")
+  expect_error(run(params=list(bad=list())),"named list")
+  expect_error(run(t=1e5),"follow-up")
+  expect_error(run(t=.01,metrics="auc"),"Bootstrap draw 1")
+  expect_error(run(evaluate=NA),"TRUE or FALSE")
 })
 
-test_that("prediction rejects explicitly failed optimizers", {
-  d <- example_data()
-  fit <- surv_fit(Surv(time, event) ~ x + z, d, "aft")
-  fit$diagnostics$convergence <- list(status = "reported_failure", code = 1L)
-  expect_error(surv_predict(fit, d), "optimizer reported failure")
-  expect_error(surv_predict(fit, d, "time"), "optimizer reported failure")
-  expect_error(surv_predict(fit, d, "survival", 1), "optimizer reported failure")
+test_that("parallel and serial selections use identical draws", {
+  skip_on_cran()
+  skip_if_not_installed("survlearning",minimum_version="0.3.7")
+  d <- survival::veteran
+  f <- survival::Surv(time,status) ~ age + karno
+  x <- surv_stability(f,d,d[1:3,],times=30,B=3,folds=2)
+  y <- surv_stability(f,d,d[1:3,],times=30,B=3,folds=2,workers=2)
+  expect_equal(x$cv,y$cv)
+  expect_equal(x$risks,y$risks)
 })

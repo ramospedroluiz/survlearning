@@ -16,6 +16,9 @@ reference:
     contents:
       - surv_score
       - surv_evaluate
+      - surv_order
+      - surv_order_pairs
+      - surv_stability
       - surv_calibrate
       - surv_compare
       - surv_resamples

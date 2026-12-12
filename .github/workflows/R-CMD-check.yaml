@@ -38,7 +38,9 @@ jobs:
           print(sessionInfo())
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::rcmdcheck
+          extra-packages: |
+            any::rcmdcheck
+            any::digest
           needs: check
       - name: Check published source archive
         shell: Rscript {0}
@@ -46,11 +48,13 @@ jobs:
           _R_CHECK_CRAN_INCOMING_: false
           _R_CHECK_FORCE_SUGGESTS_: true
         run: |
-          archive <- "artifacts/survlearning_0.3.5.tar.gz"
+          archive <- "artifacts/survlearning_0.3.8.tar.gz"
           stopifnot(file.exists(archive))
-          stopifnot(read.dcf("DESCRIPTION")[1, "Version"] == "0.3.5")
-          stopifnot(unname(tools::md5sum(archive)) == "d77b7b06abaeb9eb00f2bf01821a4f72")
-          print(tools::md5sum(archive))
+          stopifnot(read.dcf("DESCRIPTION")[1, "Version"] == "0.3.8")
+          sha <- digest::digest(file = archive, algo = "sha256")
+          stopifnot(file.size(archive) == 430574,
+                    sha == "0c05ab95b9dd32e4eca925e1f51a42feed6f4c2c170bcaf2c0d41381758b4115")
+          message("Checked archive SHA-256: ", sha)
           rcmdcheck::rcmdcheck(path = archive,
             args = c("--no-manual", "--as-cran", "--run-donttest"),
             error_on = "warning", check_dir = "check")

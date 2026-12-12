@@ -148,10 +148,12 @@ surv_stack <- function(formula, data, methods = c("cox", "rsf"), times,
   h <- crossprod(x, x * weight) / nrow(x)
   linear <- drop(crossprod(x, target * weight)) / nrow(x)
   m <- ncol(x)
-  a <- rbind(rep(1, m), rep(-1, m), -diag(m))
+  # Opposing inequalities for the unit sum have no strictly feasible point.
+  # Use the zero cone for the equality and the orthant for nonnegativity.
+  a <- rbind(rep(1, m), -diag(m))
   fit <- clarabel::clarabel(P = Matrix::forceSymmetric(Matrix::Matrix(2 * h, sparse = TRUE)),
-    q = -2 * linear, A = Matrix::Matrix(a, sparse = TRUE), b = c(1, -1, rep(0, m)),
-    cones = list(l = as.integer(m + 2L)),
+    q = -2 * linear, A = Matrix::Matrix(a, sparse = TRUE), b = c(1, rep(0, m)),
+    cones = list(z = 1L, l = m),
     control = clarabel::clarabel_control(verbose = FALSE, max_threads = 1L,
       tol_gap_abs = 1e-10, tol_gap_rel = 1e-10, tol_feas = 1e-10, max_iter = 200L))
   if (fit$status != 2L || any(!is.finite(fit$x)) || min(fit$x) < -1e-7 ||

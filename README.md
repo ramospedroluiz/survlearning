@@ -10,24 +10,27 @@ and median times. Preprocessing is learned within each training sample.
 
 ## Installation
 
+Install the published version from [CRAN](https://CRAN.R-project.org/package=survlearning):
+
 ```r
-install.packages("remotes")
-remotes::install_github("ramospedroluiz/survlearning", dependencies = NA)
+install.packages("survlearning")
 ```
 
-R 4.3.0 or later is required. This command installs all modeling engines and
-numerical solvers as required dependencies. After successful installation, all
+To use version 0.3.8 from this repository, download the
+[checked source archive](artifacts/survlearning_0.3.8.tar.gz) and run:
+
+```r
+install.packages("remotes")
+remotes::install_local("survlearning_0.3.8.tar.gz", dependencies = NA)
+```
+
+R 4.3.0 or later is required. Both installation methods include the modeling
+engines and numerical solvers as required dependencies. After installation, all
 supported methods are available without additional package-installation steps.
 The initial download includes these dependencies and their own requirements;
 source installations may also require a compiler toolchain. Fitting functions
 do not install software or download data. Neural Cox fitting needs neither
-Torch nor Python. The package is not yet on CRAN.
-
-For a downloaded source archive, use an installer that resolves dependencies:
-
-```r
-remotes::install_local("survlearning_0.3.5.tar.gz", dependencies = NA)
-```
+Torch nor Python.
 
 Base R's `install.packages(..., repos = NULL)` installs a local archive but does
 not download its missing dependencies. RSF, Royston-Parmar and Gehan penalized
@@ -122,11 +125,19 @@ evaluation <- surv_evaluate(fit, test,
 evaluation
 plot(evaluation, metric = "brier")
 surv_calibrate(fit, test, times = 60, groups = 4)
+surv_order(fit, test, times = c(30, 60, 90))
 
 censoring <- surv_censor_fit(f, train, method = "cox")
 surv_evaluate(fit, test, metrics = c("ipcw_c", "auc", "brier"),
   times = 60, tau = 60, censoring_model = censoring)
 ```
+
+At each time, `surv_order()` compares the AUC of the usual score with the
+AUC of the predicted event probability. The difference is the credit gained
+minus the credit lost on the same weighted case-control pairs. Large gains
+and losses can cancel. For predictions from other software, supply the two
+predictions, case indicators and weights to `surv_order_pairs()`. Neither
+comparison assesses calibration.
 
 Marginal censoring weights use the training outcomes by default. Conditional
 Cox or stratified-KM censoring models are also available. These evaluations
@@ -136,6 +147,28 @@ weights are diagnosed. `uno` uses marginal weights; `ipcw_c` supports conditiona
 ordered-pair concordance. Probability metrics require a method with survival
 predictions. Bootstrap intervals condition on the fitted models and do not
 include refitting or tuning uncertainty.
+
+## How stable is model selection?
+
+```r
+s <- surv_stability(f, train, test, methods = c("cox", "aft"),
+                    times = 60, B = 100, seed = 12, evaluate = TRUE)
+s$selection
+s$agreement
+s$external
+plot(s, type = "risk", row = 1)
+```
+
+Each draw resamples development subjects, repeats cross-validation and
+refits the selected models. Copies of a subject stay in the same fold.
+Use named configurations and `params` to include alternative tuning values.
+`auc` ranks the usual scores, whereas `auc_probability` ranks event risks.
+With the default `evaluate = FALSE`, prediction profiles need no outcomes.
+With an independent test sample, `evaluate = TRUE` also separates the mean
+test Brier score into the error of the average prediction and two terms
+describing risk variation within and between selected configurations.
+The prediction quantiles describe stability, not confidence limits for true risk.
+Use a private `checkpoint` directory to extend a run and `workers` for parallel fits.
 
 ## Compare and combine models
 
@@ -163,8 +196,6 @@ nonnegative, sum to one and remain fixed over time. They minimize OOF IPCW
 Brier loss; supplied base-model grids are tuned inside each OOF training
 sample. Final models use all training rows. The loss used to select weights
 is not an independent performance estimate. Use a separate test sample.
-These features are available in the local 0.3.5 source archive; the public
-GitHub branch is unchanged until that version is published.
 
 ## Interpretation and reliability
 

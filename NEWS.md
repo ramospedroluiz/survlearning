@@ -1,3 +1,23 @@
+# survlearning 0.3.8
+
+* In surv_stack(), impose the unit sum of the weights as a single equality.
+  This avoids numerical failures from two opposing inequalities. The objective,
+  nonnegativity constraints and checks on the solution are unchanged.
+
+# survlearning 0.3.7
+
+* Add surv_stability() for subject bootstrap selection frequencies, paired
+  rule comparisons, individual risk variation and external Brier components.
+  All copies of a subject share a fold. Configurations compete on common
+  partitions. Optional parallel workers and checkpoints use base R facilities.
+
+# survlearning 0.3.6
+
+* Compare the order given by a fitted score and an event probability with
+  surv_order(). The two time-specific AUCs use identical cases, controls
+  and censoring weights. Gains and losses show changes hidden by the net
+  difference. Use surv_order_pairs() for predictions from other software.
+
 # survlearning 0.3.5
 
 * Add methodological references to DESCRIPTION and make RSF diagnostics

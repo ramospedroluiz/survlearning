@@ -18,6 +18,24 @@ test_that("convex stacking weights match independent analytic and QP solutions",
   expect_equal(duplicate$loss, mean(w * (y - x[, 1])^2))
 })
 
+test_that("stacking enforces one equality for correlated predictions and zero IPCW", {
+  set.seed(128)
+  eta <- rnorm(300, -1, 0.8)
+  x <- plogis(eta + matrix(rnorm(2100, sd = 0.2), 300, 7))
+  y <- rbinom(300, 1, plogis(eta))
+  w <- sample(c(0, 1, 1, 2), 300, replace = TRUE)
+  fit <- survlearning:::.stack_weights(x, y, w)
+  ref <- quadprog::solve.QP(crossprod(x, x * w), drop(crossprod(x, y * w)),
+    cbind(rep(1, 7), diag(7)), c(1, rep(0, 7)), meq = 1)$solution
+  expect_equal(sum(fit$weights), 1, tolerance = 1e-12)
+  expect_true(all(fit$weights >= 0))
+  expect_lt(fit$gap_bound, 1e-7)
+  expect_lt(abs(fit$loss - mean(w * (y - drop(x %*% ref))^2)), 1e-9)
+  # A redundant candidate makes the Hessian singular, not the loss undefined.
+  dup <- survlearning:::.stack_weights(cbind(x, x[, 1]), y, w)
+  expect_lt(abs(dup$loss - fit$loss), 1e-9)
+})
+
 test_that("stack uses disjoint OOF fits, all rows and common native curves", {
   d <- example_data(180)
   train <- d[1:120, ]

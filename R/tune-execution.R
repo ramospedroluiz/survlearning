@@ -86,6 +86,21 @@
 
 .tune_checkpoint <- function(path, context, resume) {
   if (is.null(path)) return(NULL)
+  dependencies <- unique(c("survlearning", "survival", .method_specs()[[context$method]]$engine,
+    if (context$method == "svm") c("Matrix", "clarabel", "osqp")))
+  specification <- context
+  specification$checkpoint <- NULL
+  specification$formula <- paste(deparse(context$formula, width.cutoff = 500L), collapse = "\n")
+  specification$resamples$formula <- paste(deparse(context$resamples$formula, width.cutoff = 500L), collapse = "\n")
+  if (!is.null(specification$censoring)) {
+    if (inherits(specification$censoring, "formula")) specification$censoring <- list(formula = specification$censoring)
+    specification$censoring$formula <- paste(deparse(specification$censoring$formula, width.cutoff = 500L), collapse = "\n")
+  }
+  .checkpoint_open(path, specification, dependencies, resume)
+}
+
+.checkpoint_open <- function(path, specification, dependencies, resume) {
+  if (is.null(path)) return(NULL)
   if (!is.character(path) || length(path) != 1L || is.na(path) || !nzchar(path)) {
     stop("'checkpoint' must be one directory path or NULL.", call. = FALSE)
   }
@@ -99,19 +114,9 @@
   success <- FALSE
   on.exit(if (!success) .tune_unlock(state), add = TRUE)
   saveRDS(state$token, file.path(lock, "owner.rds"))
-  dependencies <- unique(c("survlearning", "survival", .method_specs()[[context$method]]$engine,
-    if (context$method == "svm") c("Matrix", "clarabel", "osqp")))
   versions <- stats::setNames(vapply(dependencies, function(package) {
     tryCatch(as.character(utils::packageVersion(package)), error = function(e) "not_installed")
   }, character(1)), dependencies)
-  specification <- context
-  specification$checkpoint <- NULL
-  specification$formula <- paste(deparse(context$formula, width.cutoff = 500L), collapse = "\n")
-  specification$resamples$formula <- paste(deparse(context$resamples$formula, width.cutoff = 500L), collapse = "\n")
-  if (!is.null(specification$censoring)) {
-    if (inherits(specification$censoring, "formula")) specification$censoring <- list(formula = specification$censoring)
-    specification$censoring$formula <- paste(deparse(specification$censoring$formula, width.cutoff = 500L), collapse = "\n")
-  }
   state$fingerprint <- .tune_digest(list(schema = 1L, specification = specification,
     versions = versions, R = R.version.string, platform = R.version$platform,
     RNG = RNGkind(), contrasts = getOption("contrasts")))
